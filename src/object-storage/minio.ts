@@ -1,4 +1,5 @@
 import * as Minio from 'minio';
+import { validate as validateUuid } from 'uuid';
 import {
   ReagentBucket,
   ReagentBucketExternalUrl,
@@ -39,5 +40,13 @@ export const verifyUrlIsExternalBucketAsset = (
   url: string,
   bucketId: ReagentBucketId,
 ): boolean => {
-  return url.startsWith(`${ReagentBucketExternalUrl[bucketId]}/`);
+  const bucketUrl = ReagentBucketExternalUrl[bucketId];
+  const prefix = `${bucketUrl}/`;
+  if (!/^https?:\/\//i.test(bucketUrl) || !url.startsWith(prefix)) {
+    return false;
+  }
+
+  const filename = url.slice(prefix.length);
+  const match = /^([a-f0-9-]+)\.(?:png|jpe?g|webp)$/i.exec(filename);
+  return match !== null && match[0] === filename && validateUuid(match[1]);
 };

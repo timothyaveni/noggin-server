@@ -1,14 +1,11 @@
 import { Request } from 'express';
 import { emptyPNGUrl } from './imageUtils.js';
 
-import axios from 'axios';
-import { parse } from 'path';
-import { validate as validateUuid } from 'uuid';
 import { createAssetInBucket } from './object-storage/createAssetInBucket.js';
 
 import gm from 'gm';
+import { verifyUrlIsExternalBucketAsset } from './object-storage/minio.js';
 import { createDocumentVariableForOverride } from './reagent-noggin-shared/createDocumentVariableForOverride.js';
-import { ReagentBucketExternalUrl } from './reagent-noggin-shared/object-storage-buckets.js';
 import { DocumentVariables } from './reagent-noggin-shared/types/DocType.js';
 import { EditorSchema } from './reagent-noggin-shared/types/editorSchema.js';
 import { ModelInputValues } from './reagent-noggin-shared/types/editorSchemaV1.js';
@@ -139,41 +136,13 @@ const truncateMaxTextLength = (parameters: RequestParametersWithMetadata) => {
   }
 };
 
-const getAlreadyObjectStorageUrl = (text: string): string | null => {
-  const objectStoragePrefix = `${ReagentBucketExternalUrl['NOGGIN_RUN_INPUTS']}/`;
-  if (text.startsWith(objectStoragePrefix)) {
-    const remainder = text.slice(objectStoragePrefix.length);
-    // remainder is a filename
-    const { name } = parse(remainder);
-    if (validateUuid(name)) {
-      // yeah, looks like one of ours
-      return text;
-    }
+export class UnsupportedImageUrlError extends Error {
+  constructor() {
+    super(
+      'Image URLs must point to the Reagent input bucket. Upload the image or send it as base64.',
+    );
   }
-
-  return null;
-};
-
-const streamToInputBucket = async (
-  runId: number,
-  url: string,
-): Promise<string> => {
-  // TODO: to protect ourselves from OOMing we really should stream this
-  // TODO give it a try catch for logging
-  const response = await axios.get(url, {
-    responseType: 'arraybuffer',
-    maxContentLength: 10000000, // 10mb
-  });
-
-  const { url: objectUrl } = await createAssetInBucket(
-    runId,
-    'NOGGIN_RUN_INPUTS',
-    Buffer.from(response.data, 'binary'),
-    response.headers['content-type'],
-  );
-
-  return objectUrl;
-};
+}
 
 const tryUploadingBase64 = async (
   runId: number,
@@ -231,47 +200,24 @@ const populateObjectStorage = async (
   runId: number,
   parameters: RequestParametersWithMetadata,
 ) => {
-  // todo do these concurrently (promise.all)
-  for (const parameterKey of Object.keys(parameters)) {
-    const parameter = parameters[parameterKey];
-    if (parameter.type === 'image') {
-      if (parameter.imageType === 'text') {
-        // first let's see if it's a url from our own object storage (e.g. because of the 'use' api)
-        const alreadyObjectStorageUrl = getAlreadyObjectStorageUrl(
-          parameter.text,
-        );
-        if (alreadyObjectStorageUrl) {
-          parameter.objectStorageUrl = alreadyObjectStorageUrl;
-          continue; // good ol' goto
-        }
+  for (const parameter of Object.values(parameters)) {
+    if (parameter.type !== 'image') {
+      continue;
+    }
 
-        // otherwise, we need to upload it
-        // let's see if it looks like a url from someplace else
-        if (
-          parameter.text.startsWith('http://') ||
-          parameter.text.startsWith('https://') ||
-          parameter.text.startsWith('ftp://') // lol sure why not
-        ) {
-          const objectStorageUrl = await streamToInputBucket(
-            runId,
-            parameter.text,
-          );
-          parameter.objectStorageUrl = objectStorageUrl;
-          continue;
-        }
+    const text = parameter.text.trim();
+    if (verifyUrlIsExternalBucketAsset(text, 'NOGGIN_RUN_INPUTS')) {
+      parameter.objectStorageUrl = text;
+      continue;
+    }
 
-        // maybe it's base64?
-        const objectStorageUrl = await tryUploadingBase64(
-          runId,
-          parameter.text,
-        );
-        if (objectStorageUrl) {
-          parameter.objectStorageUrl = objectStorageUrl;
-          continue;
-        }
+    if (/^(?!data:)[a-z][a-z0-9+.-]*:|^\/\//i.test(text)) {
+      throw new UnsupportedImageUrlError();
+    }
 
-        // aite i got nothing
-      }
+    const objectStorageUrl = await tryUploadingBase64(runId, text);
+    if (objectStorageUrl) {
+      parameter.objectStorageUrl = objectStorageUrl;
     }
   }
 };
