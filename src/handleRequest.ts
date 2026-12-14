@@ -3,7 +3,10 @@ import { Request, Response } from 'express';
 import { v4 as uuid } from 'uuid';
 import * as Y from 'yjs';
 
-import { createRequestParameters } from './createRequestParameters.js';
+import {
+  createRequestParameters,
+  UnsupportedImageUrlError,
+} from './createRequestParameters.js';
 import { evaluateOverridesForModelInputs } from './evaluateOverridesForModelInputs.js';
 import { evaluateVariablesInModelInputs } from './evaluateVariables.js';
 import { getProviderCredentialsForNoggin_OMNISCIENT } from './getCredentials.js';
@@ -280,14 +283,25 @@ const handleRequest = async (req: Request, res: Response) => {
   const nogginOptions = yDoc.get('nogginOptions', Y.Map).toJSON();
 
   // TODO: filter out reserved params like 'key'
-  let requestParameters = await createRequestParameters(
+  const requestParameters = await createRequestParameters(
     run.id,
     req,
     documentVariables,
     parsedModelInputs,
     overridableModelInputKeys,
     editorSchema,
-  );
+  ).catch((error: unknown) => {
+    if (!(error instanceof UnsupportedImageUrlError)) {
+      throw error;
+    }
+
+    failRun(run.id, error.message);
+    sendStatus(400, { error: error.message });
+    return null;
+  });
+  if (!requestParameters) {
+    return;
+  }
 
   let {
     partialEvaluated: partialEvaluatedModelInputs,

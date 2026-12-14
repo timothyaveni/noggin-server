@@ -70,6 +70,7 @@ export const fetchBase64Asset = async (
 
   const { data, headers } = await axios.get<Buffer>(url, {
     responseType: 'arraybuffer',
+    maxRedirects: 0,
   });
 
   return {
